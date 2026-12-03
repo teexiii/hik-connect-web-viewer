@@ -1,6 +1,7 @@
 // Fullscreen viewer: live view plus refresh, snapshot and clip recording.
 import { getJson, postJson, saveFile } from './api-client.js';
 import { LiveTile, STATUS_LABEL } from './live-tile.js';
+import { ViewerZoom } from './viewer-zoom.js';
 
 const CLIP_POLL_MS = 2000;
 const CHROME_HIDE_MS = 4000;
@@ -17,8 +18,43 @@ export class FullscreenViewer {
     this.q('.snapshot').addEventListener('click', () => this.snapshot());
     this.q('.clip').addEventListener('click', () => this.clip());
     this.q(':scope > .retry').addEventListener('click', () => this.tile?.retry());
-    this.q('.live').addEventListener('click', () => this.toggleChrome());
+    this.q('.live').addEventListener('click', () => {
+      if (!this.zoom.consumeDrag()) this.toggleChrome(); // a pan or pinch is not a tap
+    });
     this.q('.viewer-bottom').addEventListener('click', () => this.showChrome());
+
+    // Desktop: moving the mouse brings the controls back; leaving the window hides them at once.
+    root.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' && !root.hasAttribute('data-panning')) this.showChrome();
+    });
+    root.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') this.hideChrome();
+    });
+
+    this.zoom = new ViewerZoom(root, this.q('.live'), (scale) => this.renderZoom(scale));
+    this.q('.zoom-in').addEventListener('click', () => this.zoom.zoomIn());
+    this.q('.zoom-out').addEventListener('click', () => this.zoom.zoomOut());
+    this.q('.zoom-level').addEventListener('click', () => this.zoom.reset(true));
+    root.addEventListener('wheel', () => this.showChrome(), { passive: true });
+    document.addEventListener('keydown', (e) => this.onKey(e));
+  }
+
+  /** Keyboard zoom: + / - / 0 while the viewer is open. */
+  onKey(e) {
+    if (this.root.hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, select')) return;
+    const action = { '+': 'zoomIn', '=': 'zoomIn', '-': 'zoomOut', '0': 'reset' }[e.key];
+    if (!action) return;
+    e.preventDefault();
+    this.zoom[action](true);
+    this.showChrome();
+  }
+
+  renderZoom(scale) {
+    const level = this.q('.zoom-level');
+    level.textContent = `${scale < 10 ? scale.toFixed(1) : Math.round(scale)}×`;
+    level.disabled = scale <= 1;
+    this.q('.zoom-out').disabled = scale <= 1;
+    this.q('.zoom-in').disabled = scale >= 8;
   }
 
   open(camera) {
@@ -28,6 +64,7 @@ export class FullscreenViewer {
     delete this.root.dataset.state;
     this.setStatus('connecting');
     this.root.hidden = false;
+    this.zoom.reset();
     this.tile = new LiveTile(this.q('.live'), camera, (state) => this.setStatus(state));
     this.tile.start();
   }
@@ -36,6 +73,7 @@ export class FullscreenViewer {
     this.tile?.stop();
     this.tile = null;
     clearTimeout(this.chromeTimer);
+    this.zoom.reset();
     this.root.hidden = true;
     this.toast('');
     this.onClose();
@@ -59,12 +97,14 @@ export class FullscreenViewer {
     this.chromeTimer = setTimeout(() => { this.root.dataset.chrome = 'off'; }, CHROME_HIDE_MS);
   }
 
+  hideChrome() {
+    clearTimeout(this.chromeTimer);
+    this.root.dataset.chrome = 'off';
+  }
+
   toggleChrome() {
     if (this.root.dataset.chrome === 'off') this.showChrome();
-    else {
-      clearTimeout(this.chromeTimer);
-      this.root.dataset.chrome = 'off';
-    }
+    else this.hideChrome();
   }
 
   toast(text) {
